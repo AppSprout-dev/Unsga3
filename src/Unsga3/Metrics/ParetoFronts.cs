@@ -1,3 +1,5 @@
+using Unsga3.Core;
+using Unsga3.Problems;
 using Unsga3.Utilities;
 
 namespace Unsga3.Metrics;
@@ -134,5 +136,160 @@ public static class ParetoFronts
                 pf[i][j] = dirs[i][j] / norm;
         }
         return pf;
+    }
+
+    /// <summary>
+    /// Scaled WFG concave front (WFG4–WFG9): unit hyper-sphere scaled by <c>S_m = 2 * (m + 1)</c>.
+    /// </summary>
+    public static double[][] WfgConcave(int nObjectives, int partitions = 12)
+    {
+        var unit = Dtlz2(nObjectives, partitions);
+        var pf = new double[unit.Length][];
+        for (int i = 0; i < unit.Length; i++)
+        {
+            pf[i] = new double[nObjectives];
+            for (int j = 0; j < nObjectives; j++)
+                pf[i][j] = 2.0 * (j + 1) * unit[i][j];
+        }
+        return pf;
+    }
+
+    /// <summary>
+    /// Scaled WFG linear front: Das–Dennis simplex scaled by <c>S_m = 2 * (m + 1)</c>.
+    /// </summary>
+    public static double[][] WfgLinear(int nObjectives, int partitions = 12)
+    {
+        var dirs = ReferenceDirections.DasDennis(nObjectives, partitions);
+        var pf = new double[dirs.Length][];
+        for (int i = 0; i < dirs.Length; i++)
+        {
+            pf[i] = new double[nObjectives];
+            for (int j = 0; j < nObjectives; j++)
+                pf[i][j] = 2.0 * (j + 1) * dirs[i][j];
+        }
+        return pf;
+    }
+
+    /// <summary>
+    /// Scaled WFG convex front generated via spherical parameter inversion onto <c>ShapeConvex</c>.
+    /// </summary>
+    public static double[][] WfgConvex(int nObjectives, int partitions = 12)
+    {
+        var unit = Dtlz2(nObjectives, partitions);
+        var pf = new double[unit.Length][];
+        var p = new double[nObjectives];
+        for (int i = 0; i < unit.Length; i++)
+        {
+            AnglesFromUnitSphere(unit[i], p);
+            pf[i] = new double[nObjectives];
+            for (int j = 0; j < nObjectives; j++)
+                pf[i][j] = 2.0 * (j + 1) * WfgProblemBase.ShapeConvex(p, j + 1);
+        }
+        return pf;
+    }
+
+    /// <summary>
+    /// WFG3 true degenerate 1-D linear Pareto front (<c>x_0 in [0, 1]</c>, <c>x_1..M-2 = 0.5</c>).
+    /// </summary>
+    public static double[][] Wfg3(int nObjectives, int nPoints = 500)
+    {
+        if (nObjectives < 2)
+            throw new ArgumentOutOfRangeException(nameof(nObjectives));
+        if (nPoints < 2)
+            throw new ArgumentOutOfRangeException(nameof(nPoints));
+
+        var pf = new double[nPoints][];
+        var p = new double[nObjectives];
+        for (int j = 1; j < nObjectives - 1; j++)
+            p[j] = 0.5;
+        p[nObjectives - 1] = 0.0;
+
+        for (int i = 0; i < nPoints; i++)
+        {
+            p[0] = i / (double)(nPoints - 1);
+            pf[i] = new double[nObjectives];
+            for (int m = 0; m < nObjectives; m++)
+                pf[i][m] = 2.0 * (m + 1) * WfgProblemBase.ShapeLinear(p, m + 1);
+        }
+        return pf;
+    }
+
+    /// <summary>
+    /// Sampled reference front for <c>WFG1</c>–<c>WFG9</c>. Uses exact geometry for WFG3–9
+    /// and filtered non-dominated analytic shape points for WFG1–2.
+    /// </summary>
+    public static double[][] Wfg(int index, int nObjectives, int partitions = 12)
+    {
+        if (nObjectives < 2)
+            throw new ArgumentOutOfRangeException(nameof(nObjectives));
+        return index switch
+        {
+            3 => Wfg3(nObjectives, Math.Max(500, partitions * 20)),
+            >= 4 and <= 9 => WfgConcave(nObjectives, partitions),
+            1 or 2 => SampleWfgMixedOrDisconnected(index, nObjectives, partitions),
+            _ => throw new ArgumentOutOfRangeException(nameof(index), "WFG index must lie in 1..9."),
+        };
+    }
+
+    private static double[][] SampleWfgMixedOrDisconnected(int index, int nObjectives, int partitions)
+    {
+        var unit = Dtlz2(nObjectives, partitions);
+        var cand = new List<double[]>(unit.Length);
+        var p = new double[nObjectives];
+        for (int i = 0; i < unit.Length; i++)
+        {
+            AnglesFromUnitSphere(unit[i], p);
+            var row = new double[nObjectives];
+            for (int m = 0; m < nObjectives - 1; m++)
+                row[m] = 2.0 * (m + 1) * WfgProblemBase.ShapeConvex(p, m + 1);
+            row[nObjectives - 1] = 2.0 * nObjectives * (index == 1
+                ? WfgProblemBase.ShapeMixed(p[0], a: 5.0, alpha: 1.0)
+                : WfgProblemBase.ShapeDisconnected(p[0], alpha: 1.0, beta: 1.0, a: 5.0));
+            cand.Add(row);
+        }
+        return FilterNonDominated(cand);
+    }
+
+    private static void AnglesFromUnitSphere(double[] unit, double[] p)
+    {
+        int m = unit.Length;
+        double prod = 1.0;
+        for (int j = 0; j < m - 1; j++)
+        {
+            double angle;
+            if (prod <= 1e-14)
+            {
+                angle = Math.PI * 0.5;
+            }
+            else
+            {
+                double ratio = Math.Clamp(unit[m - 1 - j] / prod, 0.0, 1.0);
+                angle = Math.Acos(ratio);
+                prod *= Math.Sin(angle);
+            }
+            p[j] = Math.Clamp(2.0 * angle / Math.PI, 0.0, 1.0);
+        }
+        p[m - 1] = 0.0;
+    }
+
+    private static double[][] FilterNonDominated(List<double[]> rows)
+    {
+        var kept = new List<double[]>(rows.Count);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            bool dominated = false;
+            for (int j = 0; j < rows.Count; j++)
+            {
+                if (i == j) continue;
+                if (NonDominatedSort.ComparePareto(rows[j], rows[i]) < 0)
+                {
+                    dominated = true;
+                    break;
+                }
+            }
+            if (!dominated)
+                kept.Add(rows[i]);
+        }
+        return kept.ToArray();
     }
 }

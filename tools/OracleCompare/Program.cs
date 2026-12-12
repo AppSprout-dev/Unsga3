@@ -251,6 +251,51 @@ static bool TryCreateProblem(string problemName, int partitions, out IProblem pr
             m = 3;
             pf = ParetoFronts.Dtlz1(3, partitions);
             return true;
+        case "wfg1":
+            problem = new Wfg1Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(1, 3, partitions);
+            return true;
+        case "wfg2":
+            problem = new Wfg2Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(2, 3, partitions);
+            return true;
+        case "wfg3":
+            problem = new Wfg3Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(3, 3, partitions);
+            return true;
+        case "wfg4":
+            problem = new Wfg4Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(4, 3, partitions);
+            return true;
+        case "wfg5":
+            problem = new Wfg5Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(5, 3, partitions);
+            return true;
+        case "wfg6":
+            problem = new Wfg6Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(6, 3, partitions);
+            return true;
+        case "wfg7":
+            problem = new Wfg7Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(7, 3, partitions);
+            return true;
+        case "wfg8":
+            problem = new Wfg8Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(8, 3, partitions);
+            return true;
+        case "wfg9":
+            problem = new Wfg9Problem(nObjectives: 3);
+            m = 3;
+            pf = ParetoFronts.Wfg(9, 3, partitions);
+            return true;
         default:
             problem = null!;
             m = 0;
