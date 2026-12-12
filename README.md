@@ -31,7 +31,7 @@ dotnet add package Unsga3
 
 PAT needs `read:packages`. Releases publish on `v*` tags.
 
-**nuget.org** — planned (see [roadmap](docs/ROADMAP.md)).
+**nuget.org** — publishing workflow ready on `v*` tags once `NUGET_API_KEY` secret is configured (see [roadmap](docs/ROADMAP.md)).
 
 ## Quick start
 

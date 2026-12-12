@@ -11,7 +11,8 @@
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/AppSprout-dev/Unsga3</PackageProjectUrl>
     <RepositoryUrl>https://github.com/AppSprout-dev/Unsga3</RepositoryUrl>
-    <PackageTags>optimization;nsga;nsga3;unsga3;multi-objective;evolutionary;moea</PackageTags>
+    <PackageTags>optimization;nsga;nsga3;unsga3;multi-objective;many-objective;evolutionary;moea;pareto</PackageTags>
+    <PackageReleaseNotes>https://github.com/AppSprout-dev/Unsga3/releases</PackageReleaseNotes>
     <Version>0.2.2</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
 
