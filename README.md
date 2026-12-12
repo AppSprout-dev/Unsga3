@@ -69,8 +69,9 @@ var algo = new Unsga3Algorithm(dirs, populationSize: 92, seed: 1,
 
 | Type | Role |
 |------|------|
-| `IProblem` / `ProblemBase` | Problem definition (minimize; g≤0 constraints) |
-| `Unsga3Algorithm` | Main entry — `Run(problem, gens)` |
+| `IProblem` / `IBatchProblem` / `ProblemBase` | Problem definition (minimize; g≤0 constraints; optional batch evaluate hook) |
+| `Unsga3Algorithm` | Main entry — `Run(problem, gens, options)` & `RunFromCheckpoint` |
+| `RunOptions` / `GenerationReport` / `OptimizationCheckpoint` | Parallel evaluation (`Parallel.For`), cancellation, progress callbacks, JSON checkpoint/resume |
 | `Individual` | Variables / Objectives / Constraints |
 | `OptimizationResult` | Final population + non-dominated set |
 | `ReferenceDirections.DasDennis` | Single-layer reference points (default) |

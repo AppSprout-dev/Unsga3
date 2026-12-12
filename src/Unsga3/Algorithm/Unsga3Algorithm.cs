@@ -127,6 +127,12 @@ public sealed class Unsga3Algorithm
         Run(problem, TerminationCriterion.MaxGenerations(maxGenerations));
 
     /// <summary>
+    /// Run U-NSGA-III for <paramref name="maxGenerations"/> generations with execution options.
+    /// </summary>
+    public OptimizationResult Run(IProblem problem, int maxGenerations, RunOptions? options) =>
+        Run(problem, TerminationCriterion.MaxGenerations(maxGenerations), initialPopulation: null, options: options);
+
+    /// <summary>
     /// Run U-NSGA-III for <paramref name="maxGenerations"/> generations, optionally warm-starting
     /// from <paramref name="initialPopulation"/>.
     /// </summary>
@@ -142,15 +148,29 @@ public sealed class Unsga3Algorithm
         IProblem problem,
         int maxGenerations,
         IReadOnlyList<Individual>? initialPopulation) =>
-        Run(problem, TerminationCriterion.MaxGenerations(maxGenerations), initialPopulation);
+        Run(problem, TerminationCriterion.MaxGenerations(maxGenerations), initialPopulation, options: null);
 
-    public OptimizationResult Run(IProblem problem, TerminationCriterion termination) =>
-        Run(problem, termination, initialPopulation: null);
+    public OptimizationResult Run(
+        IProblem problem,
+        TerminationCriterion termination) =>
+        Run(problem, termination, initialPopulation: null, options: null);
 
     public OptimizationResult Run(
         IProblem problem,
         TerminationCriterion termination,
-        IReadOnlyList<Individual>? initialPopulation)
+        IReadOnlyList<Individual>? initialPopulation) =>
+        Run(problem, termination, initialPopulation, options: null);
+
+    /// <summary>
+    /// Run U-NSGA-III until <paramref name="termination"/> stops, with optional warm-start
+    /// population and <see cref="RunOptions"/> (batch/parallel evaluation, progress, cancellation,
+    /// and periodic checkpointing).
+    /// </summary>
+    public OptimizationResult Run(
+        IProblem problem,
+        TerminationCriterion termination,
+        IReadOnlyList<Individual>? initialPopulation,
+        RunOptions? options)
     {
         ArgumentNullException.ThrowIfNull(problem);
         ArgumentNullException.ThrowIfNull(termination);
@@ -158,6 +178,9 @@ public sealed class Unsga3Algorithm
         if (_referenceDirections[0].Length != problem.NumberOfObjectives)
             throw new ArgumentException(
                 $"Reference directions have {_referenceDirections[0].Length} objectives, problem has {problem.NumberOfObjectives}.");
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        options?.CancellationToken.ThrowIfCancellationRequested();
 
         var rng = new RandomProvider(_seed);
         var refs = new ReferencePointManager(_referenceDirections);
@@ -171,21 +194,137 @@ public sealed class Unsga3Algorithm
 
         // --- initialize ---
         var population = CreateInitialPopulation(problem, _populationSize, rng, initialPopulation);
-        int evaluations = EvaluateAll(problem, population);
+        int evaluations = EvaluateAll(problem, population, options);
 
         // Prepare ranks/niches for first selection.
         TournamentSelection.PrepareForSelection(population.Members, refs, normalization);
 
         int generation = 0;
+        ReportProgressIfRequested(options, generation, evaluations, population, sw.Elapsed);
+        EmitCheckpointIfDue(options, problem, _seed, generation, evaluations, population, normalization);
+
+        return ExecuteGenerations(
+            problem,
+            termination,
+            options,
+            rng,
+            refs,
+            normalization,
+            tournament,
+            survival,
+            mutProb,
+            population,
+            generation,
+            evaluations,
+            sw);
+    }
+
+    /// <summary>
+    /// Resume an interrupted run deterministically from a serialized or captured
+    /// <see cref="OptimizationCheckpoint"/>.
+    /// </summary>
+    public OptimizationResult RunFromCheckpoint(
+        IProblem problem,
+        TerminationCriterion termination,
+        OptimizationCheckpoint checkpoint,
+        RunOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        ArgumentNullException.ThrowIfNull(termination);
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        checkpoint.Validate();
+
+        if (_referenceDirections[0].Length != problem.NumberOfObjectives)
+            throw new ArgumentException(
+                $"Reference directions have {_referenceDirections[0].Length} objectives, problem has {problem.NumberOfObjectives}.");
+        if (checkpoint.NumberOfVariables != problem.NumberOfVariables)
+            throw new ArgumentException(
+                $"Checkpoint has {checkpoint.NumberOfVariables} variables; problem expects {problem.NumberOfVariables}.",
+                nameof(checkpoint));
+        if (checkpoint.NumberOfObjectives != problem.NumberOfObjectives)
+            throw new ArgumentException(
+                $"Checkpoint has {checkpoint.NumberOfObjectives} objectives; problem expects {problem.NumberOfObjectives}.",
+                nameof(checkpoint));
+        if (checkpoint.NumberOfConstraints != problem.NumberOfConstraints)
+            throw new ArgumentException(
+                $"Checkpoint has {checkpoint.NumberOfConstraints} constraints; problem expects {problem.NumberOfConstraints}.",
+                nameof(checkpoint));
+        if (checkpoint.Population.Length != _populationSize)
+            throw new ArgumentException(
+                $"Checkpoint has {checkpoint.Population.Length} individuals; algorithm expects {_populationSize}.",
+                nameof(checkpoint));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        options?.CancellationToken.ThrowIfCancellationRequested();
+
+        var rng = new RandomProvider(checkpoint.ResumeSeed);
+        var refs = new ReferencePointManager(_referenceDirections);
+        var normalization = new Normalization(problem.NumberOfObjectives);
+        normalization.RestoreSnapshot(checkpoint.Normalization);
+        var tournament = new TournamentSelection(_tournamentMode, _matingPool);
+        var survival = new NondominatedSortingSurvival(refs, normalization);
+        double mutProb = _mutationProbability ?? (1.0 / problem.NumberOfVariables);
+
+        var population = new Population(_populationSize);
+        for (int i = 0; i < checkpoint.Population.Length; i++)
+        {
+            var src = checkpoint.Population[i];
+            var ind = new Individual(
+                problem.NumberOfVariables,
+                problem.NumberOfObjectives,
+                problem.NumberOfConstraints);
+            Array.Copy(src.Variables, ind.Variables, problem.NumberOfVariables);
+            Array.Copy(src.Objectives, ind.Objectives, problem.NumberOfObjectives);
+            Array.Copy(src.Constraints, ind.Constraints, problem.NumberOfConstraints);
+            ind.RefreshConstraintViolation();
+            ind.Evaluated = src.Evaluated;
+            population.Add(ind);
+        }
+
+        TournamentSelection.PrepareForSelection(population.Members, refs, normalization);
+
+        return ExecuteGenerations(
+            problem,
+            termination,
+            options,
+            rng,
+            refs,
+            normalization,
+            tournament,
+            survival,
+            mutProb,
+            population,
+            checkpoint.Generation,
+            checkpoint.Evaluations,
+            sw);
+    }
+
+    private OptimizationResult ExecuteGenerations(
+        IProblem problem,
+        TerminationCriterion termination,
+        RunOptions? options,
+        RandomProvider rng,
+        ReferencePointManager refs,
+        Normalization normalization,
+        TournamentSelection tournament,
+        NondominatedSortingSurvival survival,
+        double mutProb,
+        Population population,
+        int generation,
+        int evaluations,
+        System.Diagnostics.Stopwatch sw)
+    {
         while (!termination.ShouldStop(generation, evaluations, population))
         {
+            options?.CancellationToken.ThrowIfCancellationRequested();
+
             // Parents via U-NSGA-III niching tournament.
             var parents = tournament.SelectParents(population.Members, _populationSize, rng);
 
             // Variation → offspring (optionally de-duplicated vs parents + siblings).
             var offspring = CreateOffspring(problem, population.Members, parents, rng, mutProb);
 
-            evaluations += EvaluateAll(problem, offspring);
+            evaluations += EvaluateAll(problem, offspring, options);
 
             // Environmental selection on R = P ∪ Q.
             var combined = new List<Individual>(population.Count + offspring.Count);
@@ -198,9 +337,124 @@ public sealed class Unsga3Algorithm
             // survivors again and overwrites AssociatedReference before the next mating.
             TournamentSelection.PrepareForSelection(population.Members, refs, normalization);
             generation++;
+
+            ReportProgressIfRequested(options, generation, evaluations, population, sw.Elapsed);
+            EmitCheckpointIfDue(options, problem, _seed, generation, evaluations, population, normalization);
         }
 
         return new OptimizationResult(population.Members.ToList(), generation, evaluations);
+    }
+
+    private static void ReportProgressIfRequested(
+        RunOptions? options,
+        int generation,
+        int evaluations,
+        Population population,
+        TimeSpan elapsed)
+    {
+        var progress = options?.Progress;
+        if (progress is null)
+            return;
+
+        var members = population.Members;
+        int feasibleCount = 0;
+        for (int i = 0; i < members.Count; i++)
+        {
+            if (members[i].IsFeasible)
+                feasibleCount++;
+        }
+
+        int ndCount = 0;
+        if (members.Count > 0)
+        {
+            var fronts = NonDominatedSort.SortReadOnly(members);
+            if (fronts.Count > 0)
+            {
+                var first = fronts[0];
+                if (feasibleCount > 0)
+                {
+                    for (int i = 0; i < first.Count; i++)
+                    {
+                        if (members[first[i]].IsFeasible)
+                            ndCount++;
+                    }
+                }
+                else
+                {
+                    ndCount = first.Count;
+                }
+            }
+        }
+
+        progress.Report(new GenerationReport(generation, evaluations, ndCount, feasibleCount, elapsed));
+    }
+
+    private static void EmitCheckpointIfDue(
+        RunOptions? options,
+        IProblem problem,
+        int? seed,
+        int generation,
+        int evaluations,
+        Population population,
+        Normalization normalization)
+    {
+        var callback = options?.OnCheckpoint;
+        int interval = options?.CheckpointInterval ?? 0;
+        if (callback is null || interval <= 0 || generation % interval != 0)
+            return;
+
+        var members = population.Members;
+        var ckptPop = new CheckpointIndividual[members.Count];
+        for (int i = 0; i < members.Count; i++)
+        {
+            var m = members[i];
+            ckptPop[i] = new CheckpointIndividual(
+                (double[])m.Variables.Clone(),
+                (double[])m.Objectives.Clone(),
+                (double[])m.Constraints.Clone(),
+                m.Evaluated);
+        }
+
+        int resumeSeed = DeriveResumeSeed(seed, generation, evaluations, members);
+        var ckpt = new OptimizationCheckpoint(
+            OptimizationCheckpoint.CurrentSchemaVersion,
+            generation,
+            evaluations,
+            resumeSeed,
+            problem.NumberOfVariables,
+            problem.NumberOfObjectives,
+            problem.NumberOfConstraints,
+            ckptPop,
+            normalization.CaptureSnapshot());
+        callback(ckpt);
+    }
+
+    private static int DeriveResumeSeed(int? seed, int generation, int evaluations, IReadOnlyList<Individual> members)
+    {
+        unchecked
+        {
+            uint hash = 2166136261u;
+            hash = Mix(hash, (uint)(seed ?? 0));
+            hash = Mix(hash, (uint)generation);
+            hash = Mix(hash, (uint)evaluations);
+            for (int i = 0; i < members.Count; i++)
+            {
+                var vars = members[i].Variables;
+                for (int j = 0; j < vars.Length; j++)
+                {
+                    long bits = BitConverter.DoubleToInt64Bits(vars[j]);
+                    hash = Mix(hash, (uint)bits);
+                    hash = Mix(hash, (uint)(bits >> 32));
+                }
+            }
+            return (int)(hash & 0x7FFFFFFFu);
+        }
+
+        static uint Mix(uint h, uint v)
+        {
+            h ^= v;
+            return h * 16777619u;
+        }
     }
 
     internal List<Individual> CreateOffspring(
@@ -366,29 +620,52 @@ public sealed class Unsga3Algorithm
         return pop;
     }
 
-    private static int EvaluateAll(IProblem problem, Population population)
-    {
-        int n = 0;
-        foreach (var ind in population.Members)
-        {
-            problem.Evaluate(ind);
-            ind.RefreshConstraintViolation();
-            ind.Evaluated = true;
-            n++;
-        }
-        return n;
-    }
+    private static int EvaluateAll(IProblem problem, Population population, RunOptions? options) =>
+        EvaluateAll(problem, population.Members, options);
 
-    private static int EvaluateAll(IProblem problem, List<Individual> individuals)
+    private static int EvaluateAll(IProblem problem, IReadOnlyList<Individual> individuals, RunOptions? options)
     {
-        int n = 0;
-        foreach (var ind in individuals)
+        options?.CancellationToken.ThrowIfCancellationRequested();
+        int count = individuals.Count;
+        if (count == 0)
+            return 0;
+
+        if (problem is IBatchProblem batch)
         {
+            batch.EvaluateBatch(individuals);
+            for (int i = 0; i < count; i++)
+            {
+                var ind = individuals[i];
+                ind.RefreshConstraintViolation();
+                ind.Evaluated = true;
+            }
+            return count;
+        }
+
+        if (options?.EnableParallelEvaluation == true)
+        {
+            var parallelOptions = new ParallelOptions
+            {
+                CancellationToken = options.CancellationToken,
+                MaxDegreeOfParallelism = options.MaxDegreeOfParallelism ?? -1,
+            };
+            Parallel.For(0, count, parallelOptions, i =>
+            {
+                var ind = individuals[i];
+                problem.Evaluate(ind);
+                ind.RefreshConstraintViolation();
+                ind.Evaluated = true;
+            });
+            return count;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            var ind = individuals[i];
             problem.Evaluate(ind);
             ind.RefreshConstraintViolation();
             ind.Evaluated = true;
-            n++;
         }
-        return n;
+        return count;
     }
 }

@@ -25,8 +25,8 @@ Living plan for Unsga3. Issues track concrete work; this page is the narrative.
 ## Medium term (0.3+)
 
 - [ ] WFG1–9 suite  
-- [ ] Parallel evaluation hook (`IProblem` batch / `Parallel.For`)  
-- [ ] Checkpoint / resume + progress callbacks  
+- [x] Parallel evaluation hook (`IProblem` batch / `Parallel.For`)  
+- [x] Checkpoint / resume + progress callbacks  
 - [ ] Optional PlatEMO / jMetal front-file comparison  
 - [ ] Performance pass (allocations in hot survival loop)  
 
