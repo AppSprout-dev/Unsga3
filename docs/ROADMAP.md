@@ -16,7 +16,7 @@ Living plan for Unsga3. Issues track concrete work; this page is the narrative.
 
 - [x] Multi-seed Wilcoxon results checked in / refreshed on release  
 - [x] `net8.0` (+ `net10.0`) multi-target for broader NuGet consumers  
-- [ ] nuget.org publish (in addition to GitHub Packages)  
+- [ ] nuget.org publish (in addition to GitHub Packages) — workflow & metadata ready; add `NUGET_API_KEY` secret before next tag  
 - [x] GD+ indicator (IGD+ has a hand-case test; GD and IGD were already implemented)
 - [x] Constrained demos (OSY, TNK, C1-DTLZ1) with formulation and survival self-tests  
 - [x] Constrained IGD / Wilcoxon vs pymoo — [NEW-SURFACES-RESULTS.md](NEW-SURFACES-RESULTS.md). Those tables do not replace the ZDT/DTLZ Wilcoxon file.  
