@@ -247,6 +247,58 @@ public sealed class Normalization
         _extremePoints = null;
     }
 
+    internal Results.NormalizationSnapshot CaptureSnapshot()
+    {
+        double[][]? extremesCopy = null;
+        if (_extremePoints is not null)
+        {
+            extremesCopy = new double[_extremePoints.Length][];
+            for (int i = 0; i < _extremePoints.Length; i++)
+                extremesCopy[i] = (double[])_extremePoints[i].Clone();
+        }
+        return new Results.NormalizationSnapshot(
+            (double[])_ideal.Clone(),
+            (double[])_worst.Clone(),
+            (double[])_nadir.Clone(),
+            extremesCopy,
+            _hasFeasibleHistory);
+    }
+
+    internal void RestoreSnapshot(Results.NormalizationSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (snapshot.IdealPoint.Length != _m || snapshot.WorstPoint.Length != _m || snapshot.NadirPoint.Length != _m)
+            throw new ArgumentException($"Snapshot dimension does not match normalization objectives ({_m}).", nameof(snapshot));
+
+        Array.Copy(snapshot.IdealPoint, _ideal, _m);
+        Array.Copy(snapshot.WorstPoint, _worst, _m);
+        Array.Copy(snapshot.NadirPoint, _nadir, _m);
+        _hasFeasibleHistory = snapshot.HasFeasibleHistory;
+
+        if (snapshot.ExtremePoints is not null)
+        {
+            if (snapshot.ExtremePoints.Length != _m)
+                throw new ArgumentException($"Snapshot extreme points count does not match normalization objectives ({_m}).", nameof(snapshot));
+            _extremePoints = new double[_m][];
+            for (int i = 0; i < _m; i++)
+            {
+                if (snapshot.ExtremePoints[i].Length != _m)
+                    throw new ArgumentException($"Snapshot extreme point {i} dimension does not match {_m}.", nameof(snapshot));
+                _extremePoints[i] = (double[])snapshot.ExtremePoints[i].Clone();
+            }
+        }
+        else
+        {
+            _extremePoints = null;
+        }
+
+        for (int j = 0; j < _m; j++)
+        {
+            double span = _nadir[j] - _ideal[j];
+            _intercepts[j] = span > 1e-12 ? span : 1.0;
+        }
+    }
+
     private void UpdateExtremePoints(IReadOnlyList<Individual> population, int[] ndIdx)
     {
         // Build candidate views = previous extremes ∪ current ND (raw objectives).
