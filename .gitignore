@@ -45,3 +45,7 @@ appsettings.*.local.json
 # DocFX (regenerate with `dotnet tool restore && dotnet docfx docfx.json`)
 _site/
 /api/
+
+# NdsBench local outputs (not library sources)
+tools/NdsBench/out/
+_fixtures/
