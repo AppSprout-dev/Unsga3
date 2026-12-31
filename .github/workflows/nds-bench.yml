@@ -1,0 +1,277 @@
+name: nds-bench
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/nds-bench.yml"
+      - "tools/NdsBench/**"
+      - "src/Unsga3/Core/NonDominatedSort.cs"
+      - "src/Unsga3/Algorithm/Individual.cs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nds-bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nds-bench:
+    # Existing ci.yml still says ubuntu-latest (GitHub-hosted). This job must
+    # run on Jason's self-hosted WSL runners (actions-runner-1/2). Those
+    # machines are labeled appsprout-linux in this org.
+    runs-on: [self-hosted, appsprout-linux]
+    timeout-minutes: 40
+    env:
+      UNSGA3_PIN: "383392d18d19e70d94eefd887abb104217595782"
+      BLOOD_SHA: "9609f93faa6afc3f1ae404401979c4b7201ce131"
+      NDS_RUNNER_LABELS: "self-hosted,appsprout-linux"
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Refuse GitHub-hosted runners
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "runner_name=${RUNNER_NAME}"
+          echo "runner_os=${RUNNER_OS}"
+          echo "runner_arch=${RUNNER_ARCH}"
+          echo "github_workspace=${GITHUB_WORKSPACE}"
+          echo "requested_labels=${NDS_RUNNER_LABELS}"
+          case "${RUNNER_NAME}" in
+            "GitHub Actions"*|"Hosted Agent"*)
+              echo "::error::nds-bench must run on the self-hosted runner, not GitHub-hosted."
+              exit 1
+              ;;
+          esac
+
+      - name: Host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=()
+          command -v git >/dev/null 2>&1 || need+=(git)
+          command -v python3 >/dev/null 2>&1 || need+=(python3)
+          command -v curl >/dev/null 2>&1 || need+=(curl)
+          command -v zip >/dev/null 2>&1 || need+=(zip)
+          command -v unzip >/dev/null 2>&1 || need+=(unzip)
+          if ! ldconfig -p 2>/dev/null | grep -q 'libicu'; then
+            need+=(libicu-runtime)
+          fi
+          if [[ ${#need[@]} -eq 0 ]]; then
+            echo "host tools already present"
+            exit 0
+          fi
+          echo "missing: ${need[*]}"
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "::error::missing host tools and apt-get is not available"
+            exit 1
+          fi
+          if [[ "$(id -u)" -eq 0 ]]; then
+            apt-get update -qq
+            pkgs=()
+            for item in "${need[@]}"; do
+              if [[ "$item" == "libicu-runtime" ]]; then
+                icu="$(apt-cache search --names-only '^libicu[0-9]+$' | awk '{print $1}' | sort -V | tail -n 1)"
+                [[ -n "$icu" ]] || { echo "::error::no libicu runtime package"; exit 1; }
+                pkgs+=("$icu")
+              else
+                pkgs+=("$item")
+              fi
+            done
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${pkgs[@]}"
+          else
+            sudo apt-get update -qq
+            pkgs=()
+            for item in "${need[@]}"; do
+              if [[ "$item" == "libicu-runtime" ]]; then
+                icu="$(apt-cache search --names-only '^libicu[0-9]+$' | awk '{print $1}' | sort -V | tail -n 1)"
+                [[ -n "$icu" ]] || { echo "::error::no libicu runtime package"; exit 1; }
+                pkgs+=("$icu")
+              else
+                pkgs+=("$item")
+              fi
+            done
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${pkgs[@]}"
+          fi
+
+      - name: Check out Unsga3
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check out unsga3-blood fixtures at 9609f93
+        uses: actions/checkout@v4
+        with:
+          repository: AppSprout-dev/unsga3-blood
+          ref: "9609f93faa6afc3f1ae404401979c4b7201ce131"
+          path: _fixtures/unsga3-blood
+          persist-credentials: false
+
+      - name: Setup .NET 8 and 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Confirm library pin ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "${UNSGA3_PIN}" HEAD
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "pin=${UNSGA3_PIN}"
+          git diff --stat "${UNSGA3_PIN}" HEAD -- src/Unsga3
+
+      - name: Build Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build tools/NdsBench/NdsBench.csproj -c Release -p:TreatWarningsAsErrors=true
+
+      - name: Generate golden fronts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/golden_csharp" "${RUNNER_TEMP}/nds-manifest" "${RUNNER_TEMP}/nds-artifacts"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          dotnet run --project tools/NdsBench -c Release -f net10.0 --no-build -- goldens \
+            --cases "${GITHUB_WORKSPACE}/_fixtures/unsga3-blood/fixtures/cases" \
+            --out "${RUNNER_TEMP}/golden_csharp" \
+            --zip "${RUNNER_TEMP}/nds-artifacts/golden_csharp.zip" \
+            --manifest "${RUNNER_TEMP}/nds-manifest/golden_csharp_manifest.json" \
+            --unsga3-sha "${UNSGA3_PIN}" \
+            --blood-sha "${BLOOD_SHA}"
+          python3 - <<'PY'
+          import json, os
+          path = os.environ["RUNNER_TEMP"] + "/nds-manifest/golden_csharp_manifest.json"
+          with open(path, encoding="utf-8") as f:
+              data = json.load(f)
+          data["unsga3_workflow_head"] = os.popen("git rev-parse HEAD").read().strip()
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Verify 148 goldens parse
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/golden_csharp_unzip"
+          mkdir -p "${RUNNER_TEMP}/golden_csharp_unzip"
+          unzip -q "${RUNNER_TEMP}/nds-artifacts/golden_csharp.zip" -d "${RUNNER_TEMP}/golden_csharp_unzip"
+          count="$(find "${RUNNER_TEMP}/golden_csharp_unzip" -maxdepth 1 -name '*.json' | wc -l)"
+          echo "unzipped_json_count=${count}"
+          test "${count}" -eq 148
+          dotnet run --project tools/NdsBench -c Release -f net10.0 --no-build -- verify \
+            --cases "${GITHUB_WORKSPACE}/_fixtures/unsga3-blood/fixtures/cases" \
+            --goldens "${RUNNER_TEMP}/golden_csharp_unzip"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "golden_csharp_unzip"
+          files = sorted(root.glob("*.json"))
+          assert len(files) == 148, len(files)
+          for p in files:
+              data = json.loads(p.read_text(encoding="utf-8"))
+              assert isinstance(data, list), p
+              for front in data:
+                  assert isinstance(front, list), p
+                  for idx in front:
+                      assert isinstance(idx, int), p
+          print("parsed 148 golden JSON files")
+          PY
+
+      - name: Bench net8.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/nds-bench"
+          dotnet run --project tools/NdsBench -c Release -f net8.0 --no-build -- bench \
+            --bench-dir "${GITHUB_WORKSPACE}/_fixtures/unsga3-blood/fixtures/bench" \
+            --out-json "${RUNNER_TEMP}/nds-bench/bench-net8.0.json" \
+            --out-md "${RUNNER_TEMP}/nds-bench/bench-net8.0.md" \
+            --warmup 3 --iters 12
+
+      - name: Bench net10.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project tools/NdsBench -c Release -f net10.0 --no-build -- bench \
+            --bench-dir "${GITHUB_WORKSPACE}/_fixtures/unsga3-blood/fixtures/bench" \
+            --out-json "${RUNNER_TEMP}/nds-bench/bench-net10.0.json" \
+            --out-md "${RUNNER_TEMP}/nds-bench/bench-net10.0.md" \
+            --warmup 3 --iters 12
+
+      - name: Write combined bench report
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nds-bench"
+          reports = []
+          for tfm in ("net8.0", "net10.0"):
+              reports.append(json.loads((temp / f"bench-{tfm}.json").read_text(encoding="utf-8")))
+          combined = {
+              "harness": "Stopwatch",
+              "runner_name": os.environ.get("RUNNER_NAME", ""),
+              "runner_labels": os.environ.get("NDS_RUNNER_LABELS", ""),
+              "github_workspace": os.environ.get("GITHUB_WORKSPACE", ""),
+              "unsga3_library_pin": os.environ["UNSGA3_PIN"],
+              "blood_fixtures_sha": os.environ["BLOOD_SHA"],
+              "reports": reports,
+          }
+          (temp / "bench-combined.json").write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
+          lines = [
+              "# NonDominatedSort.Sort timings (Release)",
+              "",
+              "U-NSGA-III is Seada & Deb's published method. Non-dominated sorting is Deb's NSGA-II fast NDS.",
+              "",
+              f"- Runner name: `{combined['runner_name']}`",
+              f"- Runner labels: `{combined['runner_labels']}`",
+              f"- Work directory: `{combined['github_workspace']}`",
+              "- Harness: Stopwatch around `NonDominatedSort.Sort` only; warmup 3; 12 timed iterations",
+              "",
+              "| case | TFM | median | min | max | IQR |",
+              "|---|---|---|---|---|---|",
+          ]
+          def ms(ns):
+              return f"{ns / 1e6:.3f} ms"
+          for report in reports:
+              for cell in report["cells"]:
+                  lines.append(
+                      f"| {cell['case']} | {cell['tfm']} | {ms(cell['median_ns'])} | {ms(cell['min_ns'])} | {ms(cell['max_ns'])} | {ms(cell['iqr_ns'])} |"
+                  )
+          (temp / "bench-combined.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print((temp / "bench-combined.md").read_text(encoding="utf-8"))
+          PY
+
+      - name: Upload golden zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden_csharp
+          path: ${{ runner.temp }}/nds-artifacts/golden_csharp.zip
+          if-no-files-found: error
+
+      - name: Upload golden manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden_csharp_manifest
+          path: ${{ runner.temp }}/nds-manifest/golden_csharp_manifest.json
+          if-no-files-found: error
+
+      - name: Upload bench results
+        uses: actions/upload-artifact@v4
+        with:
+          name: nds-bench-results
+          path: |
+            ${{ runner.temp }}/nds-bench/bench-net8.0.json
+            ${{ runner.temp }}/nds-bench/bench-net8.0.md
+            ${{ runner.temp }}/nds-bench/bench-net10.0.json
+            ${{ runner.temp }}/nds-bench/bench-net10.0.md
+            ${{ runner.temp }}/nds-bench/bench-combined.json
+            ${{ runner.temp }}/nds-bench/bench-combined.md
+          if-no-files-found: error
