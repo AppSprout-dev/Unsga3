@@ -7,10 +7,44 @@
     <RootNamespace>Unsga3.Tools.NdsBench</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Unsga3\Unsga3.csproj" />
+    <InternalsVisibleTo Include="NdsBench.Tests" />
   </ItemGroup>
+
+  <Target Name="ResolveNdsBenchSourceRevision" BeforeTargets="CoreCompile">
+    <Exec Command="git rev-parse HEAD"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          StandardOutputImportance="low"
+          Condition="'$(SourceRevisionId)' == '' or '$(SourceRevisionId)' == 'unknown'">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_NdsBenchGitSha" />
+      <Output TaskParameter="ExitCode" PropertyName="_NdsBenchGitExit" />
+    </Exec>
+    <PropertyGroup>
+      <_NdsBenchStampSha Condition="'$(SourceRevisionId)' != '' and '$(SourceRevisionId)' != 'unknown'">$(SourceRevisionId)</_NdsBenchStampSha>
+      <_NdsBenchStampSha Condition="'$(_NdsBenchStampSha)' == '' and '$(_NdsBenchGitExit)' == '0'">$(_NdsBenchGitSha.Trim())</_NdsBenchStampSha>
+      <_NdsBenchStampSha Condition="'$(_NdsBenchStampSha)' == ''">unknown</_NdsBenchStampSha>
+    </PropertyGroup>
+    <ItemGroup>
+      <_NdsBenchStampLine Include="// &lt;auto-generated /&gt;" />
+      <_NdsBenchStampLine Include="namespace Unsga3.Tools.NdsBench%3B" />
+      <_NdsBenchStampLine Include="internal static class BuildStamp" />
+      <_NdsBenchStampLine Include="{" />
+      <_NdsBenchStampLine Include="    internal const string Configuration = &quot;$(Configuration)&quot;%3B" />
+      <_NdsBenchStampLine Include="    internal const string SourceRevisionId = &quot;$(_NdsBenchStampSha)&quot;%3B" />
+      <_NdsBenchStampLine Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)BuildStamp.g.cs"
+                      Lines="@(_NdsBenchStampLine)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)BuildStamp.g.cs" />
+    </ItemGroup>
+  </Target>
 
 </Project>

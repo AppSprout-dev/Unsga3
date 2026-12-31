@@ -23,6 +23,7 @@ internal sealed class NdsFixture
     public static NdsFixture Load(string path)
     {
         string stem = Path.GetFileNameWithoutExtension(path);
+        string label = PublicName.Of(path);
         string text = File.ReadAllText(path);
         var dataLines = new List<(int LineNumber, string Line)>();
         string[] rawLines = text.Split('\n');
@@ -35,21 +36,21 @@ internal sealed class NdsFixture
         }
 
         if (dataLines.Count < 2)
-            throw new InvalidDataException($"{path}: expected n and m header lines.");
+            throw new InvalidDataException($"{label}: expected n and m header lines.");
 
-        int n = ParseHeader(path, dataLines[0], "n");
-        int m = ParseHeader(path, dataLines[1], "m");
+        int n = ParseHeader(label, dataLines[0], "n");
+        int m = ParseHeader(label, dataLines[1], "m");
         if (n < 0)
-            throw new InvalidDataException($"{path}: n must be >= 0.");
+            throw new InvalidDataException($"{label}: n must be >= 0.");
         if (m < 0)
-            throw new InvalidDataException($"{path}: m must be >= 0.");
+            throw new InvalidDataException($"{label}: m must be >= 0.");
 
         int expectedPoints = n;
         int actualPoints = dataLines.Count - 2;
         if (actualPoints != expectedPoints)
         {
             throw new InvalidDataException(
-                $"{path}: expected {expectedPoints} point lines, found {actualPoints}.");
+                $"{label}: expected {expectedPoints} point lines, found {actualPoints}.");
         }
 
         var objectives = new double[n][];
@@ -61,14 +62,14 @@ internal sealed class NdsFixture
             if (tokens.Length != m + 1)
             {
                 throw new InvalidDataException(
-                    $"{path}:{lineNumber}: expected {m + 1} tokens, found {tokens.Length}.");
+                    $"{label}:{lineNumber}: expected {m + 1} tokens, found {tokens.Length}.");
             }
 
             var obj = new double[m];
             for (int j = 0; j < m; j++)
-                obj[j] = ParseF64(path, lineNumber, tokens[j]);
+                obj[j] = ParseF64(label, lineNumber, tokens[j]);
             objectives[p] = obj;
-            cvs[p] = ParseF64(path, lineNumber, tokens[m]);
+            cvs[p] = ParseF64(label, lineNumber, tokens[m]);
         }
 
         return new NdsFixture
@@ -121,19 +122,19 @@ internal sealed class NdsFixture
         return true;
     }
 
-    private static int ParseHeader(string path, (int LineNumber, string Line) data, string expectedName)
+    private static int ParseHeader(string label, (int LineNumber, string Line) data, string expectedName)
     {
         string[] tokens = SplitAsciiWhitespace(data.Line);
         if (tokens.Length != 2 || tokens[0] != expectedName)
         {
             throw new InvalidDataException(
-                $"{path}:{data.LineNumber}: expected '{expectedName} <int>', found '{data.Line}'.");
+                $"{label}:{data.LineNumber}: expected '{expectedName} <int>', found '{data.Line}'.");
         }
 
         if (!int.TryParse(tokens[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
         {
             throw new InvalidDataException(
-                $"{path}:{data.LineNumber}: '{tokens[1]}' is not a decimal integer.");
+                $"{label}:{data.LineNumber}: '{tokens[1]}' is not a decimal integer.");
         }
 
         return value;
@@ -144,7 +145,7 @@ internal sealed class NdsFixture
         return line.Split([' ', '\t', '\v', '\f'], StringSplitOptions.RemoveEmptyEntries);
     }
 
-    internal static double ParseF64(string path, int lineNumber, string token)
+    internal static double ParseF64(string label, int lineNumber, string token)
     {
         switch (token)
         {
@@ -167,7 +168,7 @@ internal sealed class NdsFixture
                 CultureInfo.InvariantCulture,
                 out double value))
         {
-            throw new InvalidDataException($"{path}:{lineNumber}: cannot parse f64 token '{token}'.");
+            throw new InvalidDataException($"{label}:{lineNumber}: cannot parse f64 token '{token}'.");
         }
 
         return value;

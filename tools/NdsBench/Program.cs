@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Unsga3.Core;
@@ -25,7 +24,7 @@ static int Usage()
         Deb's NSGA-II fast NDS. This tool measures the Unsga3 C# implementation.
 
           goldens --cases DIR --out DIR --manifest FILE --zip FILE --unsga3-sha SHA --blood-sha SHA
-          bench   --bench-dir DIR --out-json FILE --out-md FILE [--warmup 3] [--iters 12]
+          bench   --bench-dir DIR --out-json FILE --out-md FILE [--blood-sha SHA] [--warmup 3] [--iters 12]
           verify  --cases DIR --goldens DIR
         """);
     return 1;
@@ -58,6 +57,20 @@ static int RunGoldens(ReadOnlySpan<string> args)
         return 1;
     }
 
+    ProvenanceResult unsga3 = Provenance.CheckUnsga3Sha(unsga3Sha);
+    if (!unsga3.Ok)
+    {
+        Console.Error.WriteLine(unsga3.Detail);
+        return 1;
+    }
+
+    ProvenanceResult blood = Provenance.CheckBloodCases(bloodSha, casesDir);
+    if (!blood.Ok)
+    {
+        Console.Error.WriteLine(blood.Detail);
+        return 1;
+    }
+
     Directory.CreateDirectory(outDir);
     string[] files = Directory.GetFiles(casesDir, "*.nds");
     Array.Sort(files, StringComparer.Ordinal);
@@ -76,7 +89,7 @@ static int RunGoldens(ReadOnlySpan<string> args)
         string jsonName = fixture.Stem + ".json";
         string jsonPath = Path.Combine(outDir, jsonName);
         WriteFrontsJson(jsonPath, fronts);
-        hashes[jsonName] = Sha256File(jsonPath);
+        hashes[jsonName] = FixtureManifest.Sha256File(jsonPath);
         Console.WriteLine($"{fixture.Stem}: n={fixture.N} m={fixture.M} fronts={fronts.Count}");
     }
 
@@ -88,7 +101,7 @@ static int RunGoldens(ReadOnlySpan<string> args)
     }
 
     foreach (string jsonPath in written)
-        ParseFrontsJson(jsonPath);
+        GoldenVerifier.ParseFrontsJson(jsonPath);
 
     if (File.Exists(zipPath))
         File.Delete(zipPath);
@@ -100,8 +113,13 @@ static int RunGoldens(ReadOnlySpan<string> args)
 
     var manifest = new Dictionary<string, object?>
     {
-        ["unsga3_sha"] = unsga3Sha,
-        ["blood_fixtures_sha"] = bloodSha,
+        ["unsga3_sha"] = unsga3.VerifiedValue ?? "unverified",
+        ["unsga3_sha_status"] = unsga3.Status,
+        ["unsga3_sha_detail"] = unsga3.Detail,
+        ["blood_fixtures_sha"] = blood.VerifiedValue ?? "unverified",
+        ["blood_fixtures_sha_status"] = blood.Status,
+        ["blood_fixtures_sha_detail"] = blood.Detail,
+        ["blood_cases_manifest_sha256"] = FixtureManifest.HashDirectory(casesDir),
         ["golden_count"] = 148,
         ["sha256"] = hashes,
     };
@@ -110,7 +128,9 @@ static int RunGoldens(ReadOnlySpan<string> args)
         manifestPath,
         JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }) + "\n");
 
-    Console.WriteLine($"wrote {written.Length} goldens, zip={zipPath}, manifest={manifestPath}");
+    Console.WriteLine($"unsga3 SHA: {unsga3.Status} ({unsga3.Detail})");
+    Console.WriteLine($"blood fixtures: {blood.Status} ({blood.Detail})");
+    Console.WriteLine($"wrote {written.Length} goldens, zip={PublicName.Of(zipPath)}, manifest={PublicName.Of(manifestPath)}");
     return 0;
 }
 
@@ -135,60 +155,19 @@ static int RunVerify(ReadOnlySpan<string> args)
         return 1;
     }
 
-    string[] cases = Directory.GetFiles(casesDir, "*.nds");
-    string[] goldens = Directory.GetFiles(goldensDir, "*.json");
-    if (cases.Length != 148 || goldens.Length != 148)
-    {
-        Console.Error.WriteLine($"count check failed: cases={cases.Length} goldens={goldens.Length}");
-        return 1;
-    }
-
-    foreach (string casePath in cases)
-    {
-        NdsFixture fixture = NdsFixture.Load(casePath);
-        string jsonPath = Path.Combine(goldensDir, fixture.Stem + ".json");
-        if (!File.Exists(jsonPath))
-        {
-            Console.Error.WriteLine($"missing golden {jsonPath}");
-            return 1;
-        }
-
-        List<List<int>> fronts = ParseFrontsJson(jsonPath);
-        var seen = new bool[fixture.N];
-        int counted = 0;
-        foreach (List<int> front in fronts)
-        {
-            foreach (int idx in front)
-            {
-                if (idx < 0 || idx >= fixture.N)
-                {
-                    Console.Error.WriteLine($"{fixture.Stem}: index {idx} out of range");
-                    return 1;
-                }
-                if (seen[idx])
-                {
-                    Console.Error.WriteLine($"{fixture.Stem}: duplicate index {idx}");
-                    return 1;
-                }
-                seen[idx] = true;
-                counted++;
-            }
-        }
-
-        if (counted != fixture.N)
-        {
-            Console.Error.WriteLine($"{fixture.Stem}: goldens cover {counted} of {fixture.N} points");
-            return 1;
-        }
-    }
-
-    Console.WriteLine("verified 148 fixtures and 148 golden JSON files");
-    return 0;
+    return GoldenVerifier.VerifyDirectory(casesDir, goldensDir, requiredCount: 148, Console.Error, Console.Out);
 }
 
 static int RunBench(ReadOnlySpan<string> args)
 {
-    string? benchDir = null, outJson = null, outMd = null;
+    string? refuse = BuildInfo.RefuseBenchUnlessOptimizedRelease();
+    if (refuse is not null)
+    {
+        Console.Error.WriteLine(refuse);
+        return 1;
+    }
+
+    string? benchDir = null, outJson = null, outMd = null, bloodSha = null;
     int warmup = 3;
     int iters = 12;
     for (int i = 0; i < args.Length; i++)
@@ -198,6 +177,7 @@ static int RunBench(ReadOnlySpan<string> args)
             case "--bench-dir": benchDir = args[++i]; break;
             case "--out-json": outJson = args[++i]; break;
             case "--out-md": outMd = args[++i]; break;
+            case "--blood-sha": bloodSha = args[++i]; break;
             case "--warmup": warmup = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
             case "--iters": iters = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
             default:
@@ -224,6 +204,26 @@ static int RunBench(ReadOnlySpan<string> args)
         return 1;
     }
 
+    ProvenanceResult blood;
+    if (bloodSha is null)
+    {
+        string computed = FixtureManifest.HashDirectory(benchDir);
+        blood = new ProvenanceResult(
+            true,
+            "unverified",
+            null,
+            $"--blood-sha was not supplied; computed bench manifest hash is {computed}");
+    }
+    else
+    {
+        blood = Provenance.CheckBloodBench(bloodSha, benchDir);
+        if (!blood.Ok)
+        {
+            Console.Error.WriteLine(blood.Detail);
+            return 1;
+        }
+    }
+
     string[] names = ["bench_m3_n100.nds", "bench_m3_n1000.nds", "bench_m3_n5000.nds"];
     string tfm = $"net{Environment.Version.Major}.0";
 #if NET8_0
@@ -238,7 +238,7 @@ static int RunBench(ReadOnlySpan<string> args)
         string path = Path.Combine(benchDir, name);
         if (!File.Exists(path))
         {
-            Console.Error.WriteLine($"missing {path}");
+            Console.Error.WriteLine($"missing {name}");
             return 1;
         }
 
@@ -287,14 +287,7 @@ static int RunBench(ReadOnlySpan<string> args)
             $"min={ordered[0] / 1e6:F3} max={ordered[^1] / 1e6:F3} iqr={(q3 - q1) / 1e6:F3}");
     }
 
-    string runnerName = Env("RUNNER_NAME");
-    string runnerLabels = Env("NDS_RUNNER_LABELS");
-    if (string.IsNullOrEmpty(runnerLabels))
-        runnerLabels = Env("RUNNER_LABELS");
-    string workDir = Env("GITHUB_WORKSPACE");
-    if (string.IsNullOrEmpty(workDir))
-        workDir = Directory.GetCurrentDirectory();
-
+    string configuration = BuildInfo.Configuration;
     var report = new Dictionary<string, object?>
     {
         ["harness"] = "Stopwatch",
@@ -304,13 +297,15 @@ static int RunBench(ReadOnlySpan<string> args)
             "BenchmarkDotNet is unnecessary for this fixed protocol and would add a NuGet dependency to the tool.",
         ["tfm"] = tfm,
         ["runtime"] = Environment.Version.ToString(),
-        ["configuration"] = "Release",
+        ["configuration"] = configuration,
+        ["unsga3_sha"] = Provenance.IsFullSha(BuildInfo.SourceRevisionId) ? BuildInfo.SourceRevisionId : "unverified",
+        ["unsga3_sha_status"] = Provenance.IsFullSha(BuildInfo.SourceRevisionId) ? "verified" : "unverified",
+        ["blood_fixtures_sha"] = blood.VerifiedValue ?? "unverified",
+        ["blood_fixtures_sha_status"] = blood.Status,
+        ["blood_fixtures_sha_detail"] = blood.Detail,
         ["warmup"] = warmup,
         ["iters"] = iters,
-        ["runner_name"] = runnerName,
-        ["runner_labels"] = runnerLabels,
-        ["github_workspace"] = workDir,
-        ["os"] = Environment.OSVersion.ToString(),
+        ["os"] = Environment.OSVersion.Platform.ToString(),
         ["cells"] = cells,
     };
 
@@ -318,7 +313,7 @@ static int RunBench(ReadOnlySpan<string> args)
     File.WriteAllText(outJson, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }) + "\n");
 
     var md = new StringBuilder();
-    md.AppendLine($"# NonDominatedSort.Sort timings ({tfm}, Release)");
+    md.AppendLine($"# NonDominatedSort.Sort timings ({tfm}, {configuration})");
     md.AppendLine();
     md.AppendLine("U-NSGA-III is Seada & Deb's published method. Non-dominated sorting is Deb's NSGA-II fast NDS.");
     md.AppendLine();
@@ -326,9 +321,9 @@ static int RunBench(ReadOnlySpan<string> args)
     md.AppendLine($"- Warmup: {warmup}; timed iterations: {iters}");
     md.AppendLine($"- TFM: `{tfm}`");
     md.AppendLine($"- Runtime: `{Environment.Version}`");
-    md.AppendLine($"- Runner name: `{runnerName}`");
-    md.AppendLine($"- Runner labels: `{runnerLabels}`");
-    md.AppendLine($"- Work directory: `{workDir}`");
+    md.AppendLine($"- Configuration: `{configuration}`");
+    md.AppendLine($"- Unsga3 SHA: `{report["unsga3_sha"]}` ({report["unsga3_sha_status"]})");
+    md.AppendLine($"- Blood fixtures: `{report["blood_fixtures_sha"]}` ({blood.Status}; {blood.Detail})");
     md.AppendLine();
     md.AppendLine("| case | TFM | median | min | max | IQR |");
     md.AppendLine("|---|---|---|---|---|---|");
@@ -340,7 +335,8 @@ static int RunBench(ReadOnlySpan<string> args)
 
     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outMd))!);
     File.WriteAllText(outMd, md.ToString());
-    Console.WriteLine($"wrote {outJson} and {outMd}");
+    Console.WriteLine($"blood fixtures: {blood.Status} ({blood.Detail})");
+    Console.WriteLine($"wrote {PublicName.Of(outJson)} and {PublicName.Of(outMd)}");
     return 0;
 }
 
@@ -360,39 +356,6 @@ static void WriteFrontsJson(string path, List<List<int>> fronts)
     writer.Flush();
     stream.WriteByte((byte)'\n');
 }
-
-static List<List<int>> ParseFrontsJson(string path)
-{
-    using var doc = JsonDocument.Parse(File.ReadAllText(path));
-    if (doc.RootElement.ValueKind != JsonValueKind.Array)
-        throw new InvalidDataException($"{path}: root must be an array of fronts.");
-
-    var fronts = new List<List<int>>();
-    foreach (JsonElement frontEl in doc.RootElement.EnumerateArray())
-    {
-        if (frontEl.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException($"{path}: each front must be an array of indices.");
-        var front = new List<int>();
-        foreach (JsonElement idxEl in frontEl.EnumerateArray())
-        {
-            if (idxEl.ValueKind != JsonValueKind.Number || !idxEl.TryGetInt32(out int idx))
-                throw new InvalidDataException($"{path}: front entries must be integers.");
-            front.Add(idx);
-        }
-        fronts.Add(front);
-    }
-
-    return fronts;
-}
-
-static string Sha256File(string path)
-{
-    using var stream = File.OpenRead(path);
-    byte[] hash = SHA256.HashData(stream);
-    return Convert.ToHexString(hash).ToLowerInvariant();
-}
-
-static string Env(string name) => Environment.GetEnvironmentVariable(name) ?? "";
 
 static string Ms(object? ns) =>
     string.Create(CultureInfo.InvariantCulture, $"{Convert.ToDouble(ns, CultureInfo.InvariantCulture) / 1e6:F3} ms");

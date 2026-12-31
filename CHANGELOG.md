@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Tools-only `tools/NdsBench` harness for C# `NonDominatedSort.Sort` golden fronts and Release timings on the nds-fixture v1 cases. Goldens and the timing benchmark are run by hand; they are not a CI job. U-NSGA-III remains Seada & Deb's published method (NDS from Deb's NSGA-II). The Unsga3 package is unchanged and still has zero runtime NuGet dependencies.
 
+### Fixed
+
+- `tools/NdsBench` reports the actual build configuration and refuses `bench` unless the binary is an optimized Release build. Goldens and bench outputs no longer write absolute paths, hostnames, or usernames. `--unsga3-sha` is checked against the `SourceRevisionId` embedded at build time, and `--blood-sha` is checked against the fixture manifest hash for blood `9609f93`. `verify` recomputes `NonDominatedSort.Sort` and compares fronts exactly. `Unsga3.slnx` now builds NdsBench so CI `build-test` compiles it under `TreatWarningsAsErrors`.
+
 ## [0.2.2] — 2026-11-29
 
 NaN and constraint hardening, selection niche-count fixes, and an optional TypeSafe pass whose API key stays on `api.typesafe.ai`. **Defaults stay unconstrained `RankNicheDistance`, independent mating, and single-layer `DasDennis`.** GitHub Packages is still the only publish target. No new IGD or Wilcoxon table.
