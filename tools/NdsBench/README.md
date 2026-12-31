@@ -15,13 +15,24 @@ AppSprout-dev/unsga3-bench-kit tag `bench-kit-v1` under `nds/v1/cases` and
 
 Goldens and timings are run by hand. They are not a CI job.
 
+`goldens` checks `--unsga3-sha` against the `SourceRevisionId` embedded at build
+time, and checks `--blood-sha` against the cases-directory fixture manifest hash
+for blood `9609f93`. A mismatch is an error. If a value cannot be verified, the
+output says `unverified` and does not echo the flag as confirmed.
+
+`verify` reloads each fixture, runs `NonDominatedSort.Sort`, and compares the
+fronts exactly with the golden JSON.
+
+`bench` refuses to run unless this binary is an optimized Release build. Reports
+record the actual build configuration. Outputs use file names only.
+
 ```bash
 dotnet run -c Release --project tools/NdsBench -f net10.0 -- goldens \
   --cases /path/to/unsga3-blood/fixtures/cases \
   --out /tmp/golden_csharp \
   --zip /tmp/golden_csharp.zip \
   --manifest /tmp/nds-manifest/golden_csharp_manifest.json \
-  --unsga3-sha 383392d18d19e70d94eefd887abb104217595782 \
+  --unsga3-sha "$(git rev-parse HEAD)" \
   --blood-sha 9609f93faa6afc3f1ae404401979c4b7201ce131
 
 dotnet run -c Release --project tools/NdsBench -f net10.0 -- verify \
@@ -35,6 +46,7 @@ Repeat with `-f net8.0` for the net8.0 row:
 ```bash
 dotnet run -c Release --project tools/NdsBench -f net10.0 -- bench \
   --bench-dir /path/to/unsga3-blood/fixtures/bench \
+  --blood-sha 9609f93faa6afc3f1ae404401979c4b7201ce131 \
   --out-json /tmp/bench-net10.0.json \
   --out-md /tmp/bench-net10.0.md \
   --warmup 3 --iters 12
