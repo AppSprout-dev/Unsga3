@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Tools-only `tools/NdsBench` harness and `.github/workflows/nds-bench.yml` for C# `NonDominatedSort.Sort` golden fronts and Release timings on the nds-fixture v1 cases. U-NSGA-III remains Seada & Deb's published method (NDS from Deb's NSGA-II). The Unsga3 package is unchanged and still has zero runtime NuGet dependencies. The workflow sha256-checks the same fixtures against AppSprout-dev/unsga3-bench-kit tag `bench-kit-v1` and emits kit-format results for net8.0 and net10.0 against that tag's `schema/results.schema.json`.
+- Tools-only `tools/NdsBench` harness for C# `NonDominatedSort.Sort` golden fronts and Release timings on the nds-fixture v1 cases. Goldens and the timing benchmark are run by hand; they are not a CI job. U-NSGA-III remains Seada & Deb's published method (NDS from Deb's NSGA-II). The Unsga3 package is unchanged and still has zero runtime NuGet dependencies.
 
 ## [0.2.2] — 2026-11-29
 

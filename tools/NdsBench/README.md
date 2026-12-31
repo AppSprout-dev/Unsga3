@@ -9,10 +9,14 @@ Unsga3 NuGet package.
 
 Fixture format: nds-fixture v1 from
 [AppSprout-dev/unsga3-blood](https://github.com/AppSprout-dev/unsga3-blood)
-`fixtures/README.md` at commit `9609f93`.
+`fixtures/README.md` at commit `9609f93`. The same files are also in
+AppSprout-dev/unsga3-bench-kit tag `bench-kit-v1` under `nds/v1/cases` and
+`nds/v1/bench`.
+
+Goldens and timings are run by hand. They are not a CI job.
 
 ```bash
-dotnet run --project tools/NdsBench -c Release -f net10.0 -- goldens \
+dotnet run -c Release --project tools/NdsBench -f net10.0 -- goldens \
   --cases /path/to/unsga3-blood/fixtures/cases \
   --out /tmp/golden_csharp \
   --zip /tmp/golden_csharp.zip \
@@ -20,17 +24,21 @@ dotnet run --project tools/NdsBench -c Release -f net10.0 -- goldens \
   --unsga3-sha 383392d18d19e70d94eefd887abb104217595782 \
   --blood-sha 9609f93faa6afc3f1ae404401979c4b7201ce131
 
-dotnet run --project tools/NdsBench -c Release -f net8.0 -- bench \
-  --bench-dir /path/to/unsga3-blood/fixtures/bench \
-  --out-json /tmp/bench-net8.0.json \
-  --out-md /tmp/bench-net8.0.md
+dotnet run -c Release --project tools/NdsBench -f net10.0 -- verify \
+  --cases /path/to/unsga3-blood/fixtures/cases \
+  --goldens /tmp/golden_csharp
 ```
 
-The bench harness is a Release Stopwatch loop: load once, warmup 3, then at
-least 12 timed `Sort` calls. I/O and parsing stay outside the timed region.
+Manual timing benchmark (Release, warmup 3, at least 12 timed `Sort` calls).
+Repeat with `-f net8.0` for the net8.0 row:
 
-The workflow still reads fixtures from unsga3-blood at `9609f93`. When
-AppSprout-dev/unsga3-bench-kit is reachable, CI compares sha256 of those files
-with `nds/v1/cases` and `nds/v1/bench` at tag `bench-kit-v1`. Kit-format
-results files follow `schema/results.schema.json` at that tag. Those files
-name the machine without a hostname or runner name.
+```bash
+dotnet run -c Release --project tools/NdsBench -f net10.0 -- bench \
+  --bench-dir /path/to/unsga3-blood/fixtures/bench \
+  --out-json /tmp/bench-net10.0.json \
+  --out-md /tmp/bench-net10.0.md \
+  --warmup 3 --iters 12
+```
+
+The bench harness is a Stopwatch loop: load once, then time only
+`NonDominatedSort.Sort`. I/O and parsing stay outside the timed region.

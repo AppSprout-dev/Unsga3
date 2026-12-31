@@ -46,6 +46,6 @@ appsettings.*.local.json
 _site/
 /api/
 
-# NdsBench local outputs (workflow artifacts; not library sources)
+# NdsBench local outputs (not library sources)
 tools/NdsBench/out/
 _fixtures/
