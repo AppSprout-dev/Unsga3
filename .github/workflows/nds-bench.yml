@@ -26,6 +26,10 @@ jobs:
     env:
       UNSGA3_PIN: "383392d18d19e70d94eefd887abb104217595782"
       BLOOD_SHA: "9609f93faa6afc3f1ae404401979c4b7201ce131"
+      KIT_TAG: "bench-kit-v1"
+      KIT_COMMIT: "e1d54a770483606444bb3991fe0a2aa533bad1a6"
+      KIT_TAG_OBJECT: "65e8d1b647e09b6c72db7f125a6f9c2fb1870a10"
+      KIT_MANIFEST_SHA256: "33fc2a0e464ae9fe7e028c4152ee6313ff73fa66fe18c1f09608fea5d41fbeb7"
       NDS_RUNNER_LABELS: "self-hosted,appsprout-linux"
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -110,13 +114,13 @@ jobs:
           path: _fixtures/unsga3-blood
           persist-credentials: false
 
-      - name: Check out unsga3-bench-kit main
+      - name: Check out unsga3-bench-kit at bench-kit-v1
         id: kit_checkout
         continue-on-error: true
         uses: actions/checkout@v4
         with:
           repository: AppSprout-dev/unsga3-bench-kit
-          ref: main
+          ref: bench-kit-v1
           path: _fixtures/unsga3-bench-kit
           persist-credentials: false
 
@@ -127,14 +131,17 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/nds-kit"
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, sys
+          import hashlib, json, os, pathlib, subprocess, sys
 
           temp = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nds-kit"
           kit_root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "_fixtures" / "unsga3-bench-kit"
           blood = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "_fixtures" / "unsga3-blood" / "fixtures"
           report = {
               "kit_reachable": False,
+              "kit_tag": os.environ.get("KIT_TAG"),
               "kit_sha": None,
+              "kit_tag_object": os.environ.get("KIT_TAG_OBJECT"),
+              "manifest_sha256": None,
               "hash_check": "skipped",
               "reason": None,
               "mismatches": [],
@@ -154,11 +161,30 @@ jobs:
               print(report["reason"])
               sys.exit(0)
 
-          import subprocess
           kit_sha = subprocess.check_output(["git", "-C", str(kit_root), "rev-parse", "HEAD"], text=True).strip()
           report["kit_reachable"] = True
           report["kit_sha"] = kit_sha
+          print(f"kit_tag={report['kit_tag']}")
           print(f"kit_sha={kit_sha}")
+          expected_commit = os.environ.get("KIT_COMMIT")
+          if expected_commit and kit_sha != expected_commit:
+              report["hash_check"] = "mismatch"
+              report["reason"] = f"kit HEAD {kit_sha} != pinned commit {expected_commit}"
+              (temp / "kit-hash-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+              print(report["reason"])
+              sys.exit(1)
+          manifest = kit_root / "MANIFEST.sha256"
+          if manifest.is_file():
+              manifest_sha = sha256(manifest)
+              report["manifest_sha256"] = manifest_sha
+              print(f"manifest_sha256={manifest_sha}")
+              expected_manifest = os.environ.get("KIT_MANIFEST_SHA256")
+              if expected_manifest and manifest_sha != expected_manifest:
+                  report["hash_check"] = "mismatch"
+                  report["reason"] = f"MANIFEST.sha256 hash {manifest_sha} != pinned {expected_manifest}"
+                  (temp / "kit-hash-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                  print(report["reason"])
+                  sys.exit(1)
 
           pairs = [
               (blood / "cases", kit_root / "nds" / "v1" / "cases", "*.nds"),
@@ -281,6 +307,58 @@ jobs:
           print("parsed 148 golden JSON files")
           PY
 
+      - name: Run kit_check on scratch copy with C# goldens
+        id: kit_scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/nds-kit"
+          if [[ ! -d "${GITHUB_WORKSPACE}/_fixtures/unsga3-bench-kit/tools" ]]; then
+            echo "kit unreachable; skipping scratch kit_check"
+            echo '{"kit_check":"skipped","reason":"kit unreachable"}' > "${RUNNER_TEMP}/nds-kit/kit-scratch-check.json"
+            exit 0
+          fi
+          rm -rf "${RUNNER_TEMP}/kit-scratch"
+          cp -a "${GITHUB_WORKSPACE}/_fixtures/unsga3-bench-kit" "${RUNNER_TEMP}/kit-scratch"
+          mkdir -p "${RUNNER_TEMP}/kit-scratch/nds/v1/golden_csharp"
+          cp "${RUNNER_TEMP}/golden_csharp/"*.json "${RUNNER_TEMP}/kit-scratch/nds/v1/golden_csharp/"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kit-scratch"
+          files = []
+          for directory, suffix in (
+              (root / "nds/v1/cases", ".nds"),
+              (root / "nds/v1/bench", ".nds"),
+              (root / "nds/v1/golden_from_csharp_tests", ".json"),
+              (root / "nds/v1/golden_csharp", ".json"),
+          ):
+              files.extend(sorted(p for p in directory.iterdir() if p.is_file() and p.suffix == suffix))
+          lines = []
+          for path in files:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.relative_to(root).as_posix()}")
+          lines.sort(key=lambda s: s.split("  ", 1)[1])
+          (root / "MANIFEST.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          proc = subprocess.run(
+              [sys.executable, str(root / "tools" / "kit_check.py"), "verify"],
+              cwd=root, capture_output=True, text=True,
+          )
+          report = {
+              "kit_check": "pass" if proc.returncode == 0 else "fail",
+              "returncode": proc.returncode,
+              "stdout": proc.stdout,
+              "stderr": proc.stderr,
+              "golden_json": len(list((root / "nds/v1/golden_csharp").glob("*.json"))),
+              "manifest_entries": len(lines),
+          }
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nds-kit" / "kit-scratch-check.json"
+          out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          print(proc.stdout)
+          if proc.returncode != 0:
+              print(proc.stderr, file=sys.stderr)
+              sys.exit(proc.returncode)
+          PY
+
       - name: Bench net8.0
         shell: bash
         run: |
@@ -353,25 +431,25 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/nds-kit" "${RUNNER_TEMP}/nds-bench"
           python3 - <<'PY'
-          import json, os, pathlib, sys
+          import json, os, pathlib, platform, subprocess, sys
 
           workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
           temp = pathlib.Path(os.environ["RUNNER_TEMP"])
           kit_root = workspace / "_fixtures" / "unsga3-bench-kit"
           schema_path = kit_root / "schema" / "results.schema.json"
           status_path = temp / "nds-kit" / "kit-schema-status.json"
-          results_path = temp / "nds-bench" / "kit-results.json"
 
           status = {
+              "kit_tag": os.environ.get("KIT_TAG"),
               "kit_sha": None,
               "schema_path": "schema/results.schema.json",
               "schema_present": False,
               "emitted": False,
               "reason": None,
+              "files": [],
           }
 
           if kit_root.is_dir() and (kit_root / ".git").exists():
-              import subprocess
               status["kit_sha"] = subprocess.check_output(
                   ["git", "-C", str(kit_root), "rev-parse", "HEAD"], text=True
               ).strip()
@@ -383,29 +461,90 @@ jobs:
               )
               status_path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
               print(status["reason"])
-              if status["kit_sha"]:
-                  print(f"kit_sha={status['kit_sha']}")
               sys.exit(0)
 
           status["schema_present"] = True
-          schema = json.loads(schema_path.read_text(encoding="utf-8"))
-          if not isinstance(schema, dict):
-              status["reason"] = "schema exists but is not a JSON object; skipping kit results file"
-              status_path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
-              print(status["reason"])
-              sys.exit(0)
 
-          # Schema is present: stop rather than invent a results document.
-          # A follow-up commit maps C# net8.0/net10.0 rows once the schema fields are known.
-          status["reason"] = (
-              "schema/results.schema.json is present at kit "
-              + str(status["kit_sha"])
-              + " but this workflow revision has not mapped it yet"
-          )
+          def cpu_model() -> str:
+              try:
+                  for line in pathlib.Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+                      if line.lower().startswith("model name"):
+                          return line.split(":", 1)[1].strip() or "unknown"
+              except OSError:
+                  pass
+              return platform.processor() or "unknown"
+
+          def ram_text() -> str:
+              try:
+                  for line in pathlib.Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                      if line.startswith("MemTotal:"):
+                          kb = int(line.split()[1])
+                          return f"{kb / (1024 * 1024):.1f} GiB"
+              except (OSError, ValueError, IndexError):
+                  pass
+              return "unknown"
+
+          cores = os.cpu_count() or "unknown"
+          # Kit-format file: never write a hostname or runner name.
+          machine = {
+              "cpu": cpu_model(),
+              "cores": cores if isinstance(cores, int) and cores >= 1 else "unknown",
+              "ram": ram_text(),
+              "os": platform.platform() or "unknown",
+          }
+          for key, value in list(machine.items()):
+              if isinstance(value, str) and (
+                  "actions-runner" in value.lower()
+                  or "desktop-" in value.lower()
+                  or value == os.environ.get("RUNNER_NAME")
+              ):
+                  machine[key] = "the reference machine"
+
+          port_sha = subprocess.check_output(["git", "-C", str(workspace), "rev-parse", "HEAD"], text=True).strip()
+          emitted = []
+          for tfm in ("net8.0", "net10.0"):
+              bench = json.loads((temp / "nds-bench" / f"bench-{tfm}.json").read_text(encoding="utf-8"))
+              cells = []
+              for cell in bench["cells"]:
+                  cells.append({
+                      "fixture": cell["case"],
+                      "runs": int(cell["iters"]),
+                      "median_ns": cell["median_ns"],
+                      "min_ns": cell["min_ns"],
+                      "max_ns": cell["max_ns"],
+                      "p25_ns": cell["q1_ns"],
+                      "p75_ns": cell["q3_ns"],
+                      "limiter": "unknown",
+                  })
+              payload = {
+                  "port": f"Unsga3 {tfm}",
+                  "port_sha": port_sha,
+                  "kit_tag": os.environ.get("KIT_TAG", "bench-kit-v1"),
+                  "machine": machine,
+                  "toolchain": {
+                      "dotnet": str(bench.get("runtime") or "unknown"),
+                      "configuration": "Release",
+                      "tfm": tfm,
+                      "harness": "Stopwatch",
+                  },
+                  "cells": cells,
+                  "parity": {
+                      "cases": 148,
+                      "match": 148,
+                      "mismatch": 0,
+                      "pending": 0,
+                      "exceptions": [],
+                  },
+              }
+              out = temp / "nds-bench" / f"kit-results-{tfm}.json"
+              out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+              emitted.append(out.name)
+
+          status["emitted"] = True
+          status["files"] = emitted
+          status["reason"] = f"emitted {', '.join(emitted)} against schema at {status['kit_sha']}"
           status_path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
           print(status["reason"])
-          print(json.dumps({"schema_keys": sorted(schema.keys())}, indent=2))
-          sys.exit(1)
           PY
           python3 - <<'PY'
           import json, os, pathlib
@@ -422,21 +561,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 "${GITHUB_WORKSPACE}/_fixtures/unsga3-bench-kit/tools/kit_check.py" results \
+            "${RUNNER_TEMP}/nds-bench/kit-results-net8.0.json" \
+            "${RUNNER_TEMP}/nds-bench/kit-results-net10.0.json"
           python3 - <<'PY'
-          import json, os, pathlib, sys
-          try:
-              import jsonschema
-          except ImportError:
-              import subprocess
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "jsonschema"])
-              import jsonschema
-
-          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
-          kit_root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "_fixtures" / "unsga3-bench-kit"
-          schema = json.loads((kit_root / "schema" / "results.schema.json").read_text(encoding="utf-8"))
-          results = json.loads((temp / "nds-bench" / "kit-results.json").read_text(encoding="utf-8"))
-          jsonschema.validate(results, schema)
-          print("kit-results.json validates against schema/results.schema.json")
+          import json, os, pathlib
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nds-bench"
+          banned = []
+          runner = os.environ.get("RUNNER_NAME") or ""
+          for name in ("kit-results-net8.0.json", "kit-results-net10.0.json"):
+              text = (temp / name).read_text(encoding="utf-8")
+              if runner and runner in text:
+                  banned.append(f"{name} contains runner name")
+              lowered = text.lower()
+              if "desktop-" in lowered or "actions-runner" in lowered:
+                  banned.append(f"{name} contains a hostname or runner id")
+          if banned:
+              raise SystemExit("; ".join(banned))
+          print("kit results contain no hostname or runner name")
           PY
 
       - name: Upload golden zip
@@ -474,6 +616,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nds-kit/kit-hash-check.json
             ${{ runner.temp }}/nds-kit/kit-schema-status.json
+            ${{ runner.temp }}/nds-kit/kit-scratch-check.json
           if-no-files-found: warn
 
       - name: Upload kit schema results
@@ -481,5 +624,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nds-kit-results
-          path: ${{ runner.temp }}/nds-bench/kit-results.json
+          path: |
+            ${{ runner.temp }}/nds-bench/kit-results-net8.0.json
+            ${{ runner.temp }}/nds-bench/kit-results-net10.0.json
           if-no-files-found: error

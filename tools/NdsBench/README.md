@@ -31,5 +31,6 @@ least 12 timed `Sort` calls. I/O and parsing stay outside the timed region.
 
 The workflow still reads fixtures from unsga3-blood at `9609f93`. When
 AppSprout-dev/unsga3-bench-kit is reachable, CI compares sha256 of those files
-with `nds/v1/cases` and `nds/v1/bench` on kit `main`. A kit results file is
-emitted only when `schema/results.schema.json` exists and is stable.
+with `nds/v1/cases` and `nds/v1/bench` at tag `bench-kit-v1`. Kit-format
+results files follow `schema/results.schema.json` at that tag. Those files
+name the machine without a hostname or runner name.
