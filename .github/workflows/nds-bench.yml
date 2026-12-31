@@ -110,6 +110,103 @@ jobs:
           path: _fixtures/unsga3-blood
           persist-credentials: false
 
+      - name: Check out unsga3-bench-kit main
+        id: kit_checkout
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: AppSprout-dev/unsga3-bench-kit
+          ref: main
+          path: _fixtures/unsga3-bench-kit
+          persist-credentials: false
+
+      - name: Compare fixture sha256 with kit copies
+        id: kit_hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/nds-kit"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, sys
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nds-kit"
+          kit_root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "_fixtures" / "unsga3-bench-kit"
+          blood = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "_fixtures" / "unsga3-blood" / "fixtures"
+          report = {
+              "kit_reachable": False,
+              "kit_sha": None,
+              "hash_check": "skipped",
+              "reason": None,
+              "mismatches": [],
+              "compared": 0,
+          }
+
+          def sha256(path: pathlib.Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 16), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          if not kit_root.is_dir() or not (kit_root / ".git").exists():
+              report["reason"] = "kit checkout failed or kit is unreachable"
+              (temp / "kit-hash-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+              print(report["reason"])
+              sys.exit(0)
+
+          import subprocess
+          kit_sha = subprocess.check_output(["git", "-C", str(kit_root), "rev-parse", "HEAD"], text=True).strip()
+          report["kit_reachable"] = True
+          report["kit_sha"] = kit_sha
+          print(f"kit_sha={kit_sha}")
+
+          pairs = [
+              (blood / "cases", kit_root / "nds" / "v1" / "cases", "*.nds"),
+              (blood / "bench", kit_root / "nds" / "v1" / "bench", "*.nds"),
+          ]
+          missing_kit_dirs = [str(kit_dir) for _, kit_dir, _ in pairs if not kit_dir.is_dir()]
+          if missing_kit_dirs:
+              report["hash_check"] = "skipped"
+              report["reason"] = "kit copies absent at this SHA: " + ", ".join(missing_kit_dirs)
+              (temp / "kit-hash-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+              print(report["reason"])
+              sys.exit(0)
+
+          mismatches = []
+          compared = 0
+          for blood_dir, kit_dir, pattern in pairs:
+              blood_files = sorted(p.name for p in blood_dir.glob(pattern))
+              kit_files = sorted(p.name for p in kit_dir.glob(pattern))
+              if blood_files != kit_files:
+                  mismatches.append({
+                      "dir": kit_dir.name,
+                      "reason": "filename sets differ",
+                      "blood_only": sorted(set(blood_files) - set(kit_files)),
+                      "kit_only": sorted(set(kit_files) - set(blood_files)),
+                  })
+                  continue
+              for name in blood_files:
+                  compared += 1
+                  b = sha256(blood_dir / name)
+                  k = sha256(kit_dir / name)
+                  if b != k:
+                      mismatches.append({"file": f"{kit_dir.name}/{name}", "blood": b, "kit": k})
+
+          report["compared"] = compared
+          report["mismatches"] = mismatches
+          if mismatches:
+              report["hash_check"] = "mismatch"
+              report["reason"] = f"{len(mismatches)} mismatch(es) against kit {kit_sha}"
+              (temp / "kit-hash-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+              print(json.dumps(report, indent=2))
+              sys.exit(1)
+
+          report["hash_check"] = "equal"
+          report["reason"] = f"{compared} files match kit {kit_sha}"
+          (temp / "kit-hash-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          print(report["reason"])
+          PY
+
       - name: Setup .NET 8 and 10
         uses: actions/setup-dotnet@v4
         with:
@@ -249,6 +346,99 @@ jobs:
           print((temp / "bench-combined.md").read_text(encoding="utf-8"))
           PY
 
+      - name: Emit kit schema results when schema exists
+        id: kit_results
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/nds-kit" "${RUNNER_TEMP}/nds-bench"
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+
+          workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          kit_root = workspace / "_fixtures" / "unsga3-bench-kit"
+          schema_path = kit_root / "schema" / "results.schema.json"
+          status_path = temp / "nds-kit" / "kit-schema-status.json"
+          results_path = temp / "nds-bench" / "kit-results.json"
+
+          status = {
+              "kit_sha": None,
+              "schema_path": "schema/results.schema.json",
+              "schema_present": False,
+              "emitted": False,
+              "reason": None,
+          }
+
+          if kit_root.is_dir() and (kit_root / ".git").exists():
+              import subprocess
+              status["kit_sha"] = subprocess.check_output(
+                  ["git", "-C", str(kit_root), "rev-parse", "HEAD"], text=True
+              ).strip()
+
+          if not schema_path.is_file():
+              status["reason"] = (
+                  "schema/results.schema.json is absent or the kit is unreachable; "
+                  "skipping kit results file rather than inventing a format"
+              )
+              status_path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+              print(status["reason"])
+              if status["kit_sha"]:
+                  print(f"kit_sha={status['kit_sha']}")
+              sys.exit(0)
+
+          status["schema_present"] = True
+          schema = json.loads(schema_path.read_text(encoding="utf-8"))
+          if not isinstance(schema, dict):
+              status["reason"] = "schema exists but is not a JSON object; skipping kit results file"
+              status_path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+              print(status["reason"])
+              sys.exit(0)
+
+          # Schema is present: stop rather than invent a results document.
+          # A follow-up commit maps C# net8.0/net10.0 rows once the schema fields are known.
+          status["reason"] = (
+              "schema/results.schema.json is present at kit "
+              + str(status["kit_sha"])
+              + " but this workflow revision has not mapped it yet"
+          )
+          status_path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+          print(status["reason"])
+          print(json.dumps({"schema_keys": sorted(schema.keys())}, indent=2))
+          sys.exit(1)
+          PY
+          python3 - <<'PY'
+          import json, os, pathlib
+          status = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "nds-kit" / "kit-schema-status.json").read_text(encoding="utf-8"))
+          out = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          with out.open("a", encoding="utf-8") as f:
+              f.write(f"schema_present={'true' if status.get('schema_present') else 'false'}\n")
+              f.write(f"emitted={'true' if status.get('emitted') else 'false'}\n")
+              f.write(f"kit_sha={status.get('kit_sha') or ''}\n")
+          PY
+
+      - name: Validate kit schema results
+        if: steps.kit_results.outputs.emitted == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          try:
+              import jsonschema
+          except ImportError:
+              import subprocess
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "jsonschema"])
+              import jsonschema
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          kit_root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "_fixtures" / "unsga3-bench-kit"
+          schema = json.loads((kit_root / "schema" / "results.schema.json").read_text(encoding="utf-8"))
+          results = json.loads((temp / "nds-bench" / "kit-results.json").read_text(encoding="utf-8"))
+          jsonschema.validate(results, schema)
+          print("kit-results.json validates against schema/results.schema.json")
+          PY
+
       - name: Upload golden zip
         uses: actions/upload-artifact@v4
         with:
@@ -274,4 +464,22 @@ jobs:
             ${{ runner.temp }}/nds-bench/bench-net10.0.md
             ${{ runner.temp }}/nds-bench/bench-combined.json
             ${{ runner.temp }}/nds-bench/bench-combined.md
+          if-no-files-found: error
+
+      - name: Upload kit check reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nds-kit-check
+          path: |
+            ${{ runner.temp }}/nds-kit/kit-hash-check.json
+            ${{ runner.temp }}/nds-kit/kit-schema-status.json
+          if-no-files-found: warn
+
+      - name: Upload kit schema results
+        if: steps.kit_results.outputs.emitted == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nds-kit-results
+          path: ${{ runner.temp }}/nds-bench/kit-results.json
           if-no-files-found: error
