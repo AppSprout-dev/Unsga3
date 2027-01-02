@@ -52,10 +52,10 @@ public class ProvenanceTests
     {
         if (!Provenance.IsFullSha(BuildInfo.SourceRevisionId))
         {
-            ProvenanceResult unverified = Provenance.CheckUnsga3Sha("383392d18d19e70d94eefd887abb104217595782");
-            Assert.True(unverified.Ok);
-            Assert.Equal("unverified", unverified.Status);
-            Assert.Null(unverified.VerifiedValue);
+            ProvenanceResult missing = Provenance.CheckUnsga3Sha("383392d18d19e70d94eefd887abb104217595782");
+            Assert.False(missing.Ok);
+            Assert.Equal("missing", missing.Status);
+            Assert.Null(missing.VerifiedValue);
             return;
         }
 
@@ -66,17 +66,32 @@ public class ProvenanceTests
     }
 
     [Fact]
-    public void Unknown_blood_sha_is_unverified_and_does_not_echo_as_verified()
+    public void Unknown_blood_sha_is_a_hard_error()
     {
         using TempCorpus corpus = TempCorpus.CreateSortAssignsRankZero();
         ProvenanceResult result = Provenance.CheckBloodCases(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             corpus.CasesDir);
 
-        Assert.True(result.Ok);
-        Assert.Equal("unverified", result.Status);
+        Assert.False(result.Ok);
+        Assert.Equal("unknown", result.Status);
         Assert.Null(result.VerifiedValue);
-        Assert.Contains("computed cases manifest hash", result.Detail, StringComparison.Ordinal);
+        Assert.Contains("unknown or wrong blood SHA", result.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Missing_embedded_git_sha_is_a_hard_error()
+    {
+        ProvenanceResult result = Provenance.CheckUnsga3Sha("383392d18d19e70d94eefd887abb104217595782");
+        if (Provenance.IsFullSha(BuildInfo.SourceRevisionId))
+        {
+            Assert.False(result.Ok);
+            Assert.Equal("mismatch", result.Status);
+            return;
+        }
+
+        Assert.False(result.Ok);
+        Assert.Equal("missing", result.Status);
     }
 
     [Fact]
