@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `tools/NdsBench` `bench` warms `NonDominatedSort.Sort` with at least 50 untimed calls and at least 1 second, then a further stable warmup, and starts timing only after an in-process JIT `EventListener` reports `Sort` and its hot callees at tier-1 or FullOpts. The NdsBench JSON, markdown, and bench-kit-v1.1 results record the runtime, TieredCompilation, TieredPGO, TC_QuickJitForLoops, ReadyToRun, warmup, timed iterations, and the tier observed before timing. A missing git SHA, an unknown or wrong `--unsga3-sha`, and an unknown or wrong `--blood-sha` are hard errors.
 - `tools/NdsBench` reports the actual build configuration and refuses `bench` unless the binary is an optimized Release build. Goldens and bench outputs no longer write absolute paths, hostnames, or usernames. `--unsga3-sha` is checked against the `SourceRevisionId` embedded at build time, and `--blood-sha` is checked against the fixture manifest hash for blood `9609f93`. `verify` recomputes `NonDominatedSort.Sort` and compares fronts exactly. `Unsga3.slnx` now builds NdsBench so CI `build-test` compiles it under `TreatWarningsAsErrors`.
 
 ## [0.2.2] — 2026-11-29

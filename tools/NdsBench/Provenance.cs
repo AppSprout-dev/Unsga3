@@ -14,8 +14,8 @@ internal static class Provenance
         if (!IsFullSha(embedded))
         {
             return new ProvenanceResult(
-                true,
-                "unverified",
+                false,
+                "missing",
                 null,
                 "SourceRevisionId was not embedded at build time");
         }
@@ -69,10 +69,10 @@ internal static class Provenance
         if (!ShaEquals(claimedBloodSha, FixtureManifest.KnownBloodSha))
         {
             return new ProvenanceResult(
-                true,
-                "unverified",
+                false,
+                "unknown",
                 null,
-                $"no fixture manifest hash is recorded for the supplied blood SHA; computed {kind} manifest hash is {computed}");
+                $"unknown or wrong blood SHA; computed {kind} manifest hash is {computed}");
         }
 
         if (count != knownCount || !ShaEquals(computed, knownManifestSha256))
